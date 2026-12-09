@@ -2,6 +2,7 @@ import MealPlan from '../models/MealPlan.js';
 import ShoppingItem from '../models/ShoppingItem.js';
 import { normalizeIngredientName } from '../utils/ingredientUtils.js';
 import { publicRecipeFilter } from '../utils/recipeVisibility.js';
+import { sumQuantities } from '../utils/shoppingQuantity.js';
 
 export async function listShoppingItems(req, res) {
   const items = await ShoppingItem.find({ user: req.user._id }).sort({ checked: 1, name: 1 });
@@ -42,7 +43,7 @@ export async function generateShoppingList(req, res) {
       const current = ingredients.get(key);
       ingredients.set(key, {
         name: current?.name || ingredient.name.trim(),
-        quantity: current ? `${current.quantity} + ${ingredient.quantity}` : ingredient.quantity,
+        quantities: [...(current?.quantities || []), ingredient.quantity],
       });
     }
   }
@@ -57,10 +58,16 @@ export async function generateShoppingList(req, res) {
   );
   const additions = [...ingredients.entries()]
     .filter(([key]) => !existingByName.has(normalizeIngredientName(key)))
-    .map(([, item]) => ({ ...item, user: req.user._id }));
+    .map(([, item]) => ({ name: item.name, quantity: sumQuantities(item.quantities), user: req.user._id }));
 
-  // Generation is additive: preserve manually added items, checked state, and
-  // quantities already on the list. Repeated generation stays idempotent.
+  // Recompute from the plans instead of adding the total on each click.
+  // Adopt matching legacy items too: older records do not track their source.
+  for (const [key, ingredient] of ingredients) {
+    const existing = existingByName.get(key);
+    if (!existing) continue;
+    existing.quantity = sumQuantities(ingredient.quantities);
+    await existing.save();
+  }
   const createdItems = additions.length ? await ShoppingItem.insertMany(additions) : [];
   const items = [...existingItems, ...createdItems].sort((first, second) => (
     Number(first.checked) - Number(second.checked) || first.name.localeCompare(second.name, 'vi')
